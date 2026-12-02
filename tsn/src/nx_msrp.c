@@ -243,116 +243,55 @@ NX_MRP_ATTRIBUTE *attribute_head = participant -> inused_head;
     }
 
 
-    /* Do insert and sort as attribute type value when needs to create a new one.*/
-    if (participant -> inused_head == NX_NULL)
-    {
-
-        participant -> inused_head = *attribute_ptr;
-
-        return(NX_MSRP_ATTRIBUTE_NEW);
-    }
-
+    /* Insert the new attribute before the first one of a higher type, or of the same type
+       with a higher value.  */
+    tmp = NX_NULL;
     msrp_attribute = participant -> inused_head;
 
-    while (msrp_attribute)
+    while (msrp_attribute != NX_NULL)
     {
-        if (((*attribute_ptr) -> attribute_type) > (msrp_attribute -> attribute_type))
+        if (msrp_attribute -> attribute_type > attribute_type)
         {
-
-            tmp = msrp_attribute;
-
-            msrp_attribute =  msrp_attribute -> next;
-
-            if (msrp_attribute == NX_NULL)
-            {
-                tmp -> next = *attribute_ptr;
-                (*attribute_ptr) -> next = NX_NULL;
-                return(NX_MSRP_ATTRIBUTE_NEW);
-            }
-
-            continue;
+            break;
         }
-        else if ((*attribute_ptr) -> attribute_type == msrp_attribute -> attribute_type)
+
+        if (msrp_attribute -> attribute_type == attribute_type)
         {
-
-            while ((*attribute_ptr) -> attribute_type == msrp_attribute -> attribute_type)
+            if (attribute_type == NX_MSRP_TALKER_DOMAIN_VECTOR)
             {
-                switch ((*attribute_ptr) -> attribute_type)
-                {
-
-                case NX_MSRP_TALKER_ADVERTISE_VECTOR:
-
-                    difference =  memcmp(((NX_MSRP_ATTRIBUTE *)*attribute_ptr) -> msrp_attribute_union.talker_advertise.stream_id,
-                                         ((NX_MSRP_ATTRIBUTE *)*attribute_ptr) -> msrp_attribute_union.talker_advertise.stream_id, 8);
-                    break;
-
-                case NX_MSRP_TALKER_LISTENER_VECTOR:
-
-                    difference =  memcmp(((NX_MSRP_ATTRIBUTE *)*attribute_ptr) -> msrp_attribute_union.listener.stream_id,
-                                         ((NX_MSRP_ATTRIBUTE *)*attribute_ptr) -> msrp_attribute_union.listener.stream_id, 8);
-
-                    break;
-                case NX_MSRP_TALKER_DOMAIN_VECTOR:
-
-                    difference =  memcmp(&((NX_MSRP_ATTRIBUTE *)*attribute_ptr) -> msrp_attribute_union.domain.sr_class_id,
-                                         &((NX_MSRP_ATTRIBUTE *)*attribute_ptr) -> msrp_attribute_union.domain.sr_class_id, 1);
-
-                    break;
-
-                case NX_MSRP_TALKER_FAILED_VECTOR:
-                default:
-
-                    return(NX_MSRP_ATTRIBUTE_TYPE_ERROR);
-                }
-
-                if (difference < 0)
-                {
-
-                    (*attribute_ptr) -> next = msrp_attribute;
-
-                    if (msrp_attribute == participant -> inused_head)
-                    {
-                        participant -> inused_head = *attribute_ptr;
-
-                        break;
-                    }
-                    else
-                    {
-                        tmp -> next = *attribute_ptr;
-                    }
-                }
-                else
-                {
-
-                    tmp = msrp_attribute;
-                    msrp_attribute = msrp_attribute -> next;
-                    if (msrp_attribute == NX_NULL)
-                    {
-                        tmp -> next = *attribute_ptr;
-                        (*attribute_ptr) -> next = NX_NULL;
-                        return(NX_MSRP_ATTRIBUTE_NEW);
-                    }
-                }
+                difference = (INT)(*attribute_value) -
+                             (INT)(((NX_MSRP_ATTRIBUTE *)msrp_attribute) -> msrp_attribute_union.domain.sr_class_id);
             }
-        }
-        else
-        {
-
-            (*attribute_ptr) -> next = msrp_attribute;
-
-            if (msrp_attribute == participant -> inused_head)
+            else if (attribute_type == NX_MSRP_TALKER_ADVERTISE_VECTOR)
             {
-                participant -> inused_head = *attribute_ptr;
-
-                break;
+                difference = memcmp(attribute_value, ((NX_MSRP_ATTRIBUTE *)msrp_attribute) -> msrp_attribute_union.talker_advertise.stream_id,
+                                    STREAM_ID_SIZE);
             }
             else
             {
-                tmp -> next = *attribute_ptr;
+                difference = memcmp(attribute_value, ((NX_MSRP_ATTRIBUTE *)msrp_attribute) -> msrp_attribute_union.listener.stream_id,
+                                    STREAM_ID_SIZE);
+            }
 
+            if (difference < 0)
+            {
                 break;
             }
         }
+
+        tmp = msrp_attribute;
+        msrp_attribute = msrp_attribute -> next;
+    }
+
+    (*attribute_ptr) -> next = msrp_attribute;
+
+    if (tmp == NX_NULL)
+    {
+        participant -> inused_head = *attribute_ptr;
+    }
+    else
+    {
+        tmp -> next = *attribute_ptr;
     }
 
     return(NX_MSRP_ATTRIBUTE_NEW);
@@ -1346,8 +1285,10 @@ UINT nx_msrp_mrpdu_parse(NX_MRP *mrp, NX_MRP_PARTICIPANT *participant, NX_PACKET
 {
 UINT                      status;
 NX_MRP_ATTRIBUTE         *attribute = NX_NULL;
-NX_MSRP_TALKER_ADVERTISE *talker_advertise_ptr;
-NX_MSRP_TALKER_FAILED    *talker_failed_ptr;
+NX_MSRP_TALKER_ADVERTISE  talker_advertise;
+UCHAR                    *value_ptr;
+UINT                      value_length;
+UINT                      events_length;
 UCHAR                     attribute_type;
 UINT                      attribute_type_index;
 UCHAR                     mrp_event;
@@ -1400,7 +1341,7 @@ ULONG                     packet_length = packet_ptr -> nx_packet_length;
         attribute_list_length_index = attribute_type_index + 2;
 
         lva_event = *(data_ptr + num_of_value_index) >> 5;
-        num_of_value = (USHORT)((*(data_ptr + num_of_value_index) & 0x1f) | *(data_ptr + num_of_value_index + 1));
+        num_of_value = (USHORT)(((*(data_ptr + num_of_value_index) & 0x1f) << 8) | *(data_ptr + num_of_value_index + 1));
 
         /*attribute header = 5 bytes*/
         first_value_index = attribute_type_index + 6;
@@ -1427,21 +1368,78 @@ ULONG                     packet_length = packet_ptr -> nx_packet_length;
         if (num_of_value)
         {
 
+            /* The vector holds ThreePackedEvents, and FourPackedEvents for Listener.  */
+            switch (attribute_type)
+            {
+
+            case NX_MSRP_TALKER_ADVERTISE_VECTOR:
+
+                value_length = NX_MSRP_TALKER_ADVERTISE_ATTRIBUTE_LENGTH;
+                events_length = 1;
+                break;
+
+            case NX_MSRP_TALKER_FAILED_VECTOR:
+
+                value_length = NX_MSRP_TALKER_FAILED_ATTRIBUTE_LENGTH;
+                events_length = 1;
+                break;
+
+            case NX_MSRP_TALKER_LISTENER_VECTOR:
+
+                value_length = NX_MSRP_LISTENER_ATTRIBUTE_LENGTH;
+                events_length = 2;
+                break;
+
+            case NX_MSRP_TALKER_DOMAIN_VECTOR:
+
+                value_length = NX_MSRP_DOMAIN_ATTRIBUTE_LENGTH;
+                events_length = 1;
+                break;
+
+            default:
+
+                return(NX_MSRP_ATTRIBUTE_TYPE_ERROR);
+            }
+
+            /* The value must have the length of its type, and the list must hold the vector
+               header, the value, its events and an end mark.  */
+            if ((*(data_ptr + attribute_type_index + 1) != value_length) ||
+                (attribute_list_length < (value_length + events_length + 4)))
+            {
+                return(NX_INVALID_PACKET);
+            }
+
+            value_ptr = data_ptr + first_value_index;
+
+            /* ThreePackedEvents BYTE ::= (((((AttributeEvent) *6) + AttributeEvent) *6) + AttributeEvent).
+               The first event, for FirstValue, follows the value.  */
+            three_packed_event = *(value_ptr + value_length);
+
+            if (three_packed_event > ((((NX_MRP_ATTRIBUTE_EVENT_LV * 6) + NX_MRP_ATTRIBUTE_EVENT_LV) * 6) + NX_MRP_ATTRIBUTE_EVENT_LV))
+            {
+                return(NX_INVALID_PACKET);
+            }
+
+            three_packed_event = (UCHAR)(three_packed_event / 36);
 
             switch (attribute_type)
             {
 
             case NX_MSRP_TALKER_ADVERTISE_VECTOR:
 
-                /* The list must hold the vector header, the value, its events and an end mark.  */
-                if (attribute_list_length < (NX_MSRP_TALKER_ADVERTISE_ATTRIBUTE_LENGTH + 5))
-                {
-                    return(NX_INVALID_PACKET);
-                }
+                /* The value is in network byte order and has no padding.  */
+                memcpy(talker_advertise.stream_id, value_ptr, STREAM_ID_SIZE); /* use case of memcpy is verified. */
+                memcpy(talker_advertise.dest_addr, value_ptr + 8, 6); /* use case of memcpy is verified. */
+                talker_advertise.vlan_identifier = (USHORT)((*(value_ptr + 14) << 8) | *(value_ptr + 15));
+                talker_advertise.max_frame_size = (USHORT)((*(value_ptr + 16) << 8) | *(value_ptr + 17));
+                talker_advertise.max_interval_frames = (USHORT)((*(value_ptr + 18) << 8) | *(value_ptr + 19));
+                talker_advertise.priority = (UINT)(*(value_ptr + 20) >> 5) & 0x07u;
+                talker_advertise.rank = (UINT)(*(value_ptr + 20) >> 4) & 0x01u;
+                talker_advertise.reserved = 0;
+                talker_advertise.accumulated_latency = ((UINT)*(value_ptr + 21) << 24) | ((UINT)*(value_ptr + 22) << 16) |
+                                                       ((UINT)*(value_ptr + 23) << 8) | (UINT)*(value_ptr + 24);
 
-                talker_advertise_ptr = (NX_MSRP_TALKER_ADVERTISE *)(data_ptr + first_value_index);
-
-                status = nx_msrp_attribute_find(mrp, participant, &attribute, attribute_type, talker_advertise_ptr -> stream_id);
+                status = nx_msrp_attribute_find(mrp, participant, &attribute, attribute_type, talker_advertise.stream_id);
 
                 /* No attribute was found or created.*/
                 if (attribute == NX_NULL)
@@ -1453,24 +1451,17 @@ ULONG                     packet_length = packet_ptr -> nx_packet_length;
                 if (status == NX_MSRP_ATTRIBUTE_NEW)
                 {
 
-                    memcpy(&((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.talker_advertise, talker_advertise_ptr,
+                    memcpy(&((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.talker_advertise, &talker_advertise,
                            sizeof(NX_MSRP_TALKER_ADVERTISE)); /* use case of memcpy is verified. */
                 }
-
 
                 break;
 
             case NX_MSRP_TALKER_LISTENER_VECTOR:
 
-                /* The list must hold the vector header, the value, its events and an end mark.  */
-                if (attribute_list_length < (NX_MSRP_LISTENER_ATTRIBUTE_LENGTH + 6))
-                {
-                    return(NX_INVALID_PACKET);
-                }
+                stream_id = value_ptr;
 
-                stream_id = (data_ptr + first_value_index);
-
-                nx_msrp_attribute_find(mrp, participant, &attribute, attribute_type, stream_id);
+                status = nx_msrp_attribute_find(mrp, participant, &attribute, attribute_type, stream_id);
 
                 /* No attribute was found or created.*/
                 if (attribute == NX_NULL)
@@ -1486,9 +1477,10 @@ ULONG                     packet_length = packet_ptr -> nx_packet_length;
                            sizeof(NX_MSRP_LISTENER)); /* use case of memcpy is verified. */
                 }
 
-                four_packed_event = *(data_ptr + attribute_list_length_index + attribute_list_length - 1);
+                /* FourPackedEvents BYTE ::= ((FourPackedType *64) + (FourPackedType *16)+ (FourPackedType *4) + FourPackedType).
+                   It follows ThreePackedEvents.  */
+                four_packed_event = *(value_ptr + value_length + 1);
 
-                /* FourPackedEvents BYTE ::= ((FourPackedType *64) + (FourPackedType *16)+ (FourPackedType *4) + FourPackedType).*/
                 four_packed_event = four_packed_event / 64;
 
                 ((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.listener.fourpacked_event = four_packed_event;
@@ -1497,13 +1489,7 @@ ULONG                     packet_length = packet_ptr -> nx_packet_length;
 
             case NX_MSRP_TALKER_DOMAIN_VECTOR:
 
-                /* The list must hold the vector header, the value, its events and an end mark.  */
-                if (attribute_list_length < (NX_MSRP_DOMAIN_ATTRIBUTE_LENGTH + 5))
-                {
-                    return(NX_INVALID_PACKET);
-                }
-
-                SRclass_id = *(data_ptr + first_value_index);
+                SRclass_id = *value_ptr;
 
                 status = nx_msrp_attribute_find(mrp, participant, &attribute, attribute_type, &SRclass_id);
 
@@ -1524,7 +1510,7 @@ ULONG                     packet_length = packet_ptr -> nx_packet_length;
                         ((NX_MSRP_ATTRIBUTE *)attribute) -> indication_flag = 1;
                     }
 
-                    memcpy(&((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.domain, (data_ptr + first_value_index),
+                    memcpy(&((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.domain, value_ptr,
                            sizeof(NX_MSRP_DOMAIN)); /* use case of memcpy is verified. */
 
                     NX_CHANGE_USHORT_ENDIAN(((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.domain.sr_class_vid);
@@ -1533,51 +1519,31 @@ ULONG                     packet_length = packet_ptr -> nx_packet_length;
                 break;
 
             case NX_MSRP_TALKER_FAILED_VECTOR:
-
-                /* The list must hold the vector header, the value, its events and an end mark.  */
-                if (attribute_list_length < (NX_MSRP_TALKER_FAILED_ATTRIBUTE_LENGTH + 5))
-                {
-                    return(NX_INVALID_PACKET);
-                }
-
-                talker_failed_ptr = (NX_MSRP_TALKER_FAILED *)(data_ptr + first_value_index);
-
-                nx_msrp_attribute_find(mrp, participant, &attribute, attribute_type, talker_failed_ptr -> stream_id);
-
-                /* No attribute was found or created.*/
-                if (attribute == NX_NULL)
-                {
-
-                    return(NX_MSRP_ATTRIBUTE_FIND_ERROR);
-                }
-
-                break;
-
             default:
 
-                return(NX_MSRP_ATTRIBUTE_TYPE_ERROR);
+                /* MSRP does not store Talker Failed attributes, so the message is skipped and the
+                   messages after it are still parsed.  */
+                attribute = NX_NULL;
                 break;
             }
 
-
-            if (lva_event)
+            if (attribute != NX_NULL)
             {
 
-                mrp_event = NX_MRP_EVENT_RLA;
+                if (lva_event)
+                {
 
-                nx_mrp_event_process(mrp, participant, attribute, mrp_event);
-            }
+                    mrp_event = NX_MRP_EVENT_RLA;
 
-            /* ThreePackedEvents BYTE ::= (((((AttributeEvent) *6) + AttributeEvent) *6) + AttributeEvent).*/
-            three_packed_event = *(data_ptr + attribute_list_length_index + attribute_list_length - 2);
+                    nx_mrp_event_process(mrp, participant, attribute, mrp_event);
+                }
 
-            three_packed_event = three_packed_event / 36;
+                status = nx_mrp_event_process(mrp, participant, attribute, three_packed_event);
 
-            status = nx_mrp_event_process(mrp, participant, attribute, three_packed_event);
-
-            if (status != NX_MSRP_SUCCESS)
-            {
-                return(status);
+                if (status != NX_MSRP_SUCCESS)
+                {
+                    return(status);
+                }
             }
         }
 
@@ -1649,6 +1615,7 @@ UINT   i, index = 0;
 UINT   lva_event = 0;
 USHORT tmp;
 USHORT attribute_list_length;
+NX_MSRP_TALKER_ADVERTISE *talker_advertise;
 
     /* Allowed max value of talker and listener.*/
     if (num_of_value > NX_MSRP_ATTRIBUTE_ARRAY_MAX_SIZE  / 4)
@@ -1766,23 +1733,32 @@ USHORT attribute_list_length;
         *data_ptr++ = (UCHAR)(tmp >> 8);
         *data_ptr++ = (UCHAR)tmp;
 
-        memcpy(data_ptr,  ((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.talker_advertise.stream_id,
-               sizeof(NX_MSRP_TALKER_ADVERTISE)); /* use case of memcpy is verified. */
+        talker_advertise = &((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.talker_advertise;
 
-        /* Fix the above copy endian 14 = stream_id + dest_addr*/
-        *(data_ptr + 14) = (UCHAR)(((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.talker_advertise.vlan_identifier >> 8);
-
-        *(data_ptr + 15) = (UCHAR)(((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.talker_advertise.vlan_identifier);
+        /* The value is packed field by field in network byte order, without padding.  */
+        memcpy(data_ptr, talker_advertise -> stream_id, STREAM_ID_SIZE); /* use case of memcpy is verified. */
+        memcpy(data_ptr + 8, talker_advertise -> dest_addr, 6); /* use case of memcpy is verified. */
+        *(data_ptr + 14) = (UCHAR)(talker_advertise -> vlan_identifier >> 8);
+        *(data_ptr + 15) = (UCHAR)(talker_advertise -> vlan_identifier);
+        *(data_ptr + 16) = (UCHAR)(talker_advertise -> max_frame_size >> 8);
+        *(data_ptr + 17) = (UCHAR)(talker_advertise -> max_frame_size);
+        *(data_ptr + 18) = (UCHAR)(talker_advertise -> max_interval_frames >> 8);
+        *(data_ptr + 19) = (UCHAR)(talker_advertise -> max_interval_frames);
+        *(data_ptr + 20) = (UCHAR)((talker_advertise -> priority << 5) | (talker_advertise -> rank << 4));
+        *(data_ptr + 21) = (UCHAR)(talker_advertise -> accumulated_latency >> 24);
+        *(data_ptr + 22) = (UCHAR)(talker_advertise -> accumulated_latency >> 16);
+        *(data_ptr + 23) = (UCHAR)(talker_advertise -> accumulated_latency >> 8);
+        *(data_ptr + 24) = (UCHAR)(talker_advertise -> accumulated_latency);
 
         for (i = 0; i < num_of_threepacked; i++)
         {
-            *(data_ptr + sizeof(NX_MSRP_TALKER_ADVERTISE) + i) = threepacked_value[i];
+            *(data_ptr + NX_MSRP_TALKER_ADVERTISE_ATTRIBUTE_LENGTH + i) = threepacked_value[i];
         }
 
         /* Endmark*/
-        (*(data_ptr + sizeof(NX_MSRP_TALKER_ADVERTISE) + num_of_threepacked)) = 0;
+        (*(data_ptr + NX_MSRP_TALKER_ADVERTISE_ATTRIBUTE_LENGTH + num_of_threepacked)) = 0;
 
-        (*(data_ptr + sizeof(NX_MSRP_TALKER_ADVERTISE) + num_of_threepacked + 1)) = 0;
+        (*(data_ptr + NX_MSRP_TALKER_ADVERTISE_ATTRIBUTE_LENGTH + num_of_threepacked + 1)) = 0;
 
         *length_ptr = (UINT)(attribute_list_length + 4);
 
@@ -1916,12 +1892,9 @@ UCHAR            *data_ptr = packet_ptr -> nx_packet_prepend_ptr;
 UINT              data_length = 0;
 UINT              status;
 NX_MRP_ATTRIBUTE *attribute = participant -> inused_head;
-NX_MRP_ATTRIBUTE *attribute_start;
-UCHAR            *id[NX_MSRP_ATTRIBUTE_ARRAY_MAX_SIZE];
 UCHAR             threepacked_event[NX_MSRP_ATTRIBUTE_ARRAY_MAX_SIZE];
 UCHAR             fourpacked_event[NX_MSRP_ATTRIBUTE_ARRAY_MAX_SIZE];
-UCHAR             index = 0;
-USHORT            num_of_value = 0;
+USHORT            num_of_value;
 
     if (attribute -> attribute_type == 0)
     {
@@ -1929,6 +1902,7 @@ USHORT            num_of_value = 0;
     }
 
     memset(threepacked_event, 0, sizeof(threepacked_event));
+    memset(fourpacked_event, 0, sizeof(fourpacked_event));
 
     *data_ptr = NX_MRP_MSRP_PROTOCOL_VERSION;
 
@@ -1943,403 +1917,62 @@ USHORT            num_of_value = 0;
 
     data_ptr++;
 
-    /*Look up talkeradvertise attribute to pack*/
-    while (attribute &&  attribute -> attribute_type == NX_MSRP_TALKER_ADVERTISE_VECTOR)
+    /* Each value is packed in a vector of its own, in list order: Talker Advertise, Listener,
+       then Domain. The values of one vector must be consecutive, and the parser accepts one
+       value per vector.  */
+    while (attribute != NX_NULL)
     {
+
+        if ((attribute -> attribute_type != NX_MSRP_TALKER_ADVERTISE_VECTOR) &&
+            (attribute -> attribute_type != NX_MSRP_TALKER_LISTENER_VECTOR) &&
+            (attribute -> attribute_type != NX_MSRP_TALKER_DOMAIN_VECTOR))
+        {
+            attribute = attribute -> next;
+            continue;
+        }
 
         if ((attribute -> applicant.action == NX_MRP_ACTION_NULL) || (attribute -> applicant.action > NX_MRP_ACTION_S_OPT))
         {
+
             /* If lva action is needed, send lva attribute anyway.*/
-            if (participant -> leaveall.action == NX_MRP_ACTION_SLA)
+            if (participant -> leaveall.action != NX_MRP_ACTION_SLA)
             {
-
-                status = nx_msrp_mrpdu_pack_attribute(participant, attribute, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                data_ptr = data_ptr + data_length;
-            }
-
-            attribute = attribute -> next;
-
-            continue;
-        }
-
-        attribute_start = attribute;
-
-        nx_mrp_attribute_event_get(attribute, &threepacked_event[0]);
-
-        id[0] = ((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.talker_advertise.stream_id;
-
-
-        num_of_value = 1;
-        index = 1;
-
-
-        if (attribute -> next == NX_NULL || attribute -> next -> attribute_type != NX_MSRP_TALKER_ADVERTISE_VECTOR)
-        {
-
-            status = nx_msrp_mrpdu_pack_attribute(participant, attribute_start, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
-
-            if (status)
-            {
-                return(status);
-            }
-
-            status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-            if (status)
-            {
-                return(status);
-            }
-
-            data_ptr = data_ptr + data_length;
-
-            attribute = attribute -> next;
-
-            break;
-        }
-
-        /* Continue looking up talkeradvertise attribute to pack.*/
-        while ((attribute = attribute -> next)  && (attribute -> attribute_type == NX_MSRP_TALKER_ADVERTISE_VECTOR))
-        {
-
-            if ((attribute -> applicant.action == NX_MRP_ACTION_NULL) || (attribute -> applicant.action > NX_MRP_ACTION_SLA))
-            {
-                /* If lva action is needed, send lva attribute anyway.*/
-                if (participant -> leaveall.action == NX_MRP_ACTION_SLA)
-                {
-                    /* Need to check the paramter attribute_start or attribute*/
-                    status = nx_msrp_mrpdu_pack_attribute(participant, attribute, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
-
-                    if (status)
-                    {
-                        return(status);
-                    }
-
-                    status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-                    if (status)
-                    {
-                        return(status);
-                    }
-
-                    data_ptr = data_ptr + data_length;
-                }
-
+                attribute = attribute -> next;
                 continue;
             }
 
-            id[index] = ((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.talker_advertise.stream_id;
-
-            nx_mrp_attribute_event_get(attribute, &threepacked_event[index]);
-
-            if (memcmp(id[index], id[index - 1], 8) == 1)
-            {
-
-                num_of_value++;
-                index++;
-
-                continue;
-            }
-            else
-            {
-
-                status = nx_msrp_mrpdu_pack_attribute(participant, attribute_start, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                data_ptr = data_ptr + data_length;
-
-
-                break;
-            }
+            num_of_value = 0;
         }
-    }
-
-    /*Look up listener attribute to pack*/
-    while (attribute && attribute -> attribute_type == NX_MSRP_TALKER_LISTENER_VECTOR)
-    {
-
-        if ((attribute -> applicant.action == NX_MRP_ACTION_NULL) || (attribute -> applicant.action > NX_MRP_ACTION_SLA))
-        {
-            /* If lva action is needed, send lva attribute anyway.*/
-            if (participant -> leaveall.action == NX_MRP_ACTION_SLA)
-            {
-
-                status = nx_msrp_mrpdu_pack_attribute(participant, attribute, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                data_ptr = data_ptr + data_length;
-            }
-
-            attribute = attribute -> next;
-
-            continue;
-        }
-
-        attribute_start = attribute;
-
-        nx_mrp_attribute_event_get(attribute, &threepacked_event[0]);
-
-        fourpacked_event[0] = ((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.listener.fourpacked_event;
-
-        id[0] = ((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.listener.stream_id;
-
-        num_of_value = 1;
-
-        index = 1;
-
-        if (attribute -> next == NX_NULL || attribute -> next -> attribute_type != NX_MSRP_TALKER_LISTENER_VECTOR)
+        else
         {
 
-            status = nx_msrp_mrpdu_pack_attribute(participant, attribute_start, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
+            nx_mrp_attribute_event_get(attribute, &threepacked_event[0]);
 
-            if (status)
+            if (attribute -> attribute_type == NX_MSRP_TALKER_LISTENER_VECTOR)
             {
-                return(status);
+                fourpacked_event[0] = ((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.listener.fourpacked_event;
             }
 
-            status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-            if (status)
-            {
-                return(status);
-            }
-
-            data_ptr = data_ptr + data_length;
-
-            attribute = attribute -> next;
-
-            break;
+            num_of_value = 1;
         }
-        /* Continue looking up listener attribute to pack.*/
-        while ((attribute = attribute -> next)  && (attribute -> attribute_type == NX_MSRP_TALKER_LISTENER_VECTOR))
+
+        status = nx_msrp_mrpdu_pack_attribute(participant, attribute, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
+
+        if (status)
         {
-
-            if ((attribute -> applicant.action == NX_MRP_ACTION_NULL) || (attribute -> applicant.action > NX_MRP_ACTION_SLA))
-            {
-
-                /* If lva action is needed, send lva attribute anyway.*/
-                if (participant -> leaveall.action == NX_MRP_ACTION_SLA)
-                {
-
-                    status = nx_msrp_mrpdu_pack_attribute(participant, attribute, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
-
-                    if (status)
-                    {
-                        return(status);
-                    }
-
-                    status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-                    if (status)
-                    {
-                        return(status);
-                    }
-
-                    data_ptr = data_ptr + data_length;
-                }
-                continue;
-            }
-
-            id[index] = ((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.listener.stream_id;
-
-            fourpacked_event[index] = ((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.listener.fourpacked_event;
-
-            nx_mrp_attribute_event_get(attribute, &threepacked_event[index]);
-
-            if (memcmp(id[index], id[index - 1], 8) == 1)
-            {
-
-                num_of_value++;
-                index++;
-
-                continue;
-            }
-            else
-            {
-
-                status = nx_msrp_mrpdu_pack_attribute(participant, attribute_start, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                data_ptr = data_ptr + data_length;
-
-                break;
-            }
+            return(status);
         }
-    }
 
-    /*Look up domain attribute to pack*/
-    while (attribute && attribute -> attribute_type == NX_MSRP_TALKER_DOMAIN_VECTOR)
-    {
+        status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
 
-        if ((attribute -> applicant.action == NX_MRP_ACTION_NULL) || (attribute -> applicant.action > NX_MRP_ACTION_SLA))
+        if (status)
         {
-            /* If lva action is needed, send lva attribute anyway.*/
-            if (participant -> leaveall.action == NX_MRP_ACTION_SLA)
-            {
-
-                status = nx_msrp_mrpdu_pack_attribute(participant, attribute, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                data_ptr = data_ptr + data_length;
-            }
-
-            attribute = attribute -> next;
-
-            continue;
+            return(status);
         }
 
-        attribute_start = attribute;
+        data_ptr = data_ptr + data_length;
 
-        nx_mrp_attribute_event_get(attribute, &threepacked_event[0]);
-
-        id[0] = &((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.domain.sr_class_id;
-
-        num_of_value = 1;
-        index = 1;
-
-        if (attribute -> next == NX_NULL)
-        {
-
-            status = nx_msrp_mrpdu_pack_attribute(participant, attribute_start, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
-
-            if (status)
-            {
-                return(status);
-            }
-
-            status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-            if (status)
-            {
-                return(status);
-            }
-
-            data_ptr = data_ptr + data_length;
-
-            attribute = attribute -> next;
-
-            break;
-        }
-        /* Continue looking up domain attribute to pack.*/
-        while ((attribute = attribute -> next)  && (attribute -> attribute_type == NX_MSRP_TALKER_DOMAIN_VECTOR))
-        {
-
-            if ((attribute -> applicant.action == NX_MRP_ACTION_NULL) || (attribute -> applicant.action > NX_MRP_ACTION_SLA))
-            {
-                /* If lva action is needed, send lva attribute anyway.*/
-                if (participant -> leaveall.action == NX_MRP_ACTION_SLA)
-                {
-
-                    status = nx_msrp_mrpdu_pack_attribute(participant, attribute, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
-
-                    if (status)
-                    {
-                        return(status);
-                    }
-
-                    status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-                    if (status)
-                    {
-                        return(status);
-                    }
-
-                    data_ptr = data_ptr + data_length;
-                }
-
-                continue;
-            }
-
-            id[index] = &((NX_MSRP_ATTRIBUTE *)attribute) -> msrp_attribute_union.domain.sr_class_id;
-
-            nx_mrp_attribute_event_get(attribute, &threepacked_event[index]);
-
-            if (memcmp(id[index], id[index - 1], 1) == 1)
-            {
-
-                num_of_value++;
-                index++;
-
-                continue;
-            }
-            else
-            {
-
-                status = nx_msrp_mrpdu_pack_attribute(participant, attribute_start, num_of_value, threepacked_event, fourpacked_event, data_ptr, &data_length);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                status = nx_packet_data_append(packet_ptr, data_ptr, data_length, mrp -> pkt_pool, NX_NO_WAIT);
-
-                if (status)
-                {
-                    return(status);
-                }
-
-                data_ptr = data_ptr + data_length;
-
-                break;
-            }
-        }
+        attribute = attribute -> next;
     }
 
     /* No attribute needs to be send.*/

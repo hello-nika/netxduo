@@ -229,7 +229,7 @@ UINT              status;
     /* Received Talker Failed declarations, more than the table holds, keep no entries.  */
     for (stream = 1; stream <= (NX_MSRP_ATTRIBUTE_ARRAY_MAX_SIZE * 2); stream++)
     {
-        if (talker_failed_parse(stream) != NX_MSRP_ATTRIBUTE_FIND_ERROR)
+        if (talker_failed_parse(stream) != NX_MSRP_SUCCESS)
         {
             error_counter++;
         }
